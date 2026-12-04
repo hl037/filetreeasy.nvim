@@ -28,7 +28,7 @@ end
 local function collapse_other_alts(cur_path, view)
   local builder = require("filetreeasy.tree_builder")
   for _, rg in ipairs(builder.get_root_nodes(view)) do
-    if rg.is_alt and not util.is_under(cur_path, rg.path) then
+    if rg.is_alt and not rg.pinned and not util.is_under(cur_path, rg.path) then
       view:set_open(rg, false)
     end
   end
@@ -104,7 +104,7 @@ local function schedule_empty_root_check()
     local roots   = require("filetreeasy.roots")
     local changed = false
     for _, entry in ipairs(roots.entries()) do
-      if entry.alt and not has_listed_buffer_under(entry.path) then
+      if entry.alt and not entry.pinned and not has_listed_buffer_under(entry.path) then
         roots.remove(entry.path)
         changed = true
       end

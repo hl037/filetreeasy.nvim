@@ -1,9 +1,10 @@
 -- Global root registry.
 --
--- Each entry is { path = string, alt = boolean }. Main roots (alt = false) are
--- shown as a header followed by their content. Alt roots are collapsible and
--- can be closed with their [X] button; they are added when a file outside
--- every displayed root is revealed.
+-- Each entry is { path = string, alt = boolean, pinned = boolean }. Main roots
+-- (alt = false) are shown as a header followed by their content. Alt roots are
+-- collapsible and can be closed with their [X] button; they are added when a
+-- file outside every displayed root is revealed. Pinned alt roots are neither
+-- collapsed by collapse_alt_on_switch nor removed by auto_close_empty_roots.
 local util = require("filetreeasy.util")
 
 local M = {}
@@ -14,7 +15,11 @@ function M.add(path, opts)
   for _, r in ipairs(_roots) do
     if r.path == path then return end
   end
-  table.insert(_roots, { path = path, alt = (opts and opts.alt) or false })
+  table.insert(_roots, {
+    path   = path,
+    alt    = (opts and opts.alt) or false,
+    pinned = (opts and opts.pinned) or false,
+  })
 end
 
 function M.remove(path)
@@ -33,7 +38,7 @@ end
 -- Replace the whole registry with entries ({ path, alt } tables).
 function M.set_entries(entries)
   _roots = {}
-  for _, e in ipairs(entries) do M.add(e.path, { alt = e.alt }) end
+  for _, e in ipairs(entries) do M.add(e.path, { alt = e.alt, pinned = e.pinned }) end
 end
 
 -- List of root paths.

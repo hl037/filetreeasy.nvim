@@ -299,11 +299,13 @@ M.load_children = M.refresh_dir
 local function h_dir_open(node, view, ctx)
   run_plugin_handlers("open", node, view, ctx)
   M.activate(node, view)
+  require("filetreeasy.events").emit("dir_open", node, view)
 end
 
 local function h_dir_collapse(node, view, ctx)
   run_plugin_handlers("collapse", node, view, ctx)
   M.deactivate(node, view)
+  require("filetreeasy.events").emit("dir_collapse", node, view)
 end
 
 local function h_dir_enter(node, view, ctx)
@@ -389,7 +391,7 @@ end
 
 -- ── public: make alt root node ────────────────────────────────────────────────
 
-function M.make_alt_root_node(root_path, parent, index, fte)
+function M.make_alt_root_node(root_path, parent, index, fte, pinned)
   root_path = util.norm(root_path)
   local n = node_m.new({ parent = parent, index = index })
   n.path          = root_path
@@ -399,6 +401,7 @@ function M.make_alt_root_node(root_path, parent, index, fte)
   n.is_root_ghost = true
   n.is_alt        = true
   n.deletable     = true
+  n.pinned        = pinned or false
   n.children      = nil  -- loaded when opened
   n.open_text      = alt_root_text
   n.collapsed_text = alt_root_text

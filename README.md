@@ -189,6 +189,12 @@ ft.reload()          -- update open trees to match the registry
 ft.replace_root(old, new, { keep_state = true })
                      -- roots equal to or below old move below new (same kind
                      -- and position); open directories and cursor follow
+ft.roots().add("/x", { alt = true, pinned = true })
+                     -- pinned alt root: never auto collapsed / auto closed
+ft.on("dir_open", function(node, view) end)      -- returns an unsubscribe fn
+ft.on("dir_collapse", function(node, view) end)
+ft.each_view(function(view) end)                 -- every open tree view
+ft.find_nodes(view, path)                        -- loaded nodes with that path
 ```
 
 `reload()` keeps the sections whose root is unchanged as they are (open state, loaded content).

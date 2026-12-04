@@ -179,6 +179,22 @@ function M.replace_root(old, new, opts)
   return count
 end
 
+-- Register fn for a global event ("dir_open" | "dir_collapse", called with
+-- (node, view)). Returns a function that removes the listener.
+function M.on(event, fn)
+  return require("filetreeasy.events").on(event, fn)
+end
+
+-- Call fn(view) on every open tree view.
+function M.each_view(fn)
+  views().each(fn)
+end
+
+-- Loaded nodes of view (including ghosts) whose path is exactly path.
+function M.find_nodes(view, path)
+  return require("filetreeasy.node_factory").find_nodes(view, require("filetreeasy.util").norm(path))
+end
+
 -- Update every open tree to match the root registry.
 function M.reload()
   local entries = require("filetreeasy.roots").entries()

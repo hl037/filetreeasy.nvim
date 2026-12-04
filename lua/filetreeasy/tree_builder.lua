@@ -100,7 +100,8 @@ end
 -- Build the node of a root registry entry ({ path, alt }).
 function M.make_section(entry, parent, index, fte)
   if entry.alt then
-    return require("filetreeasy.node_factory").make_alt_root_node(entry.path, parent, index, fte)
+    return require("filetreeasy.node_factory").make_alt_root_node(
+      entry.path, parent, index, fte, entry.pinned)
   end
   return make_main_section(entry.path, parent, index, fte)
 end
@@ -117,7 +118,7 @@ function M.normalize_entries(list, deletable_set)
         and (deletable_set[item] == true or deletable_set[path] == true)
       out[i] = { path = path, alt = alt }
     else
-      out[i] = { path = util.norm(item.path), alt = item.alt == true }
+      out[i] = { path = util.norm(item.path), alt = item.alt == true, pinned = item.pinned == true }
     end
   end
   return out
