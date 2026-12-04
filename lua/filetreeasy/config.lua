@@ -13,6 +13,7 @@ M.defaults = {
   auto_close_empty_roots  = false,  -- remove alt roots when all their buffers close
   collapse_alt_on_switch  = false,  -- collapse alt roots when switching to another root's buffer
   buffer_sync   = true,   -- auto-reveal current file in tree on BufEnter
+  watch_delay   = 100,    -- debounce delay (ms) of directory watchers
   plugins  = {
     require("filetreeasy.plugins.git"),
     require("filetreeasy.plugins.pick_win"),
@@ -21,9 +22,24 @@ M.defaults = {
 
 M.global = nil
 
+-- Copy of opts without the plugins list (plugin modules are never copied).
+local function without_plugins(opts)
+  local out = {}
+  for k, v in pairs(opts or {}) do
+    if k ~= "plugins" then out[k] = v end
+  end
+  return out
+end
+
+local function merge(base, opts)
+  local merged = vim.tbl_deep_extend("force",
+    vim.deepcopy(without_plugins(base)), without_plugins(opts))
+  merged.plugins = (opts and opts.plugins) or base.plugins
+  return merged
+end
+
 function M.setup(opts)
-  M.global = vim.tbl_deep_extend("force", vim.deepcopy(M.defaults), opts or {})
-  if opts and opts.plugins ~= nil then M.global.plugins = opts.plugins end
+  M.global = merge(M.defaults, opts)
 end
 
 -- Create a per-view filetreeasy config object.
@@ -38,16 +54,20 @@ end
 -- Runtime state (managed by core, read by plugins):
 --   fte.current_buf      nil  currently focused edit buffer
 --   fte.last_win         nil  last edit window left (WinLeave)
+--   fte.nodes            {}   path -> { [node] = true } for loaded nodes
+--   fte.watcher          Watcher owning every fs watch of the view
+--   fte.marks            {}   path -> current/visible/modified signature last rendered
 function M.make_fte(overrides)
-  local base = M.global or vim.deepcopy(M.defaults)
-  local fte  = vim.tbl_deep_extend("force", vim.deepcopy(base), overrides or {})
-  if overrides and overrides.plugins ~= nil then fte.plugins = overrides.plugins end
+  local fte = merge(M.global or M.defaults, overrides)
 
   fte.label_fns       = {}
   fte.plugin_handlers = {}
   fte.hooks           = { fs_change = {}, root_change = {} }
   fte.current_buf     = nil
   fte.last_win        = nil
+  fte.nodes           = {}
+  fte.marks           = {}
+  fte.watcher         = require("filetreeasy.watcher").new(fte.watch_delay)
 
   return fte
 end

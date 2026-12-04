@@ -1,81 +1,77 @@
-local M = {}
+local util = require("filetreeasy.util")
 
-local function is_under(path, root)
-  return path == root or path:sub(1, #root + 1) == root .. "/"
-end
+local M = {}
 
 local function find_best_rg(path, view)
   local builder = require("filetreeasy.tree_builder")
-  local best, blen = nil, 0
+  local best, blen = nil, -1
   for _, rg in ipairs(builder.get_root_nodes(view)) do
     local r = rg.path or ""
-    if is_under(path, r) and #r > blen then best, blen = rg, #r end
+    if util.is_under(path, r) and #r > blen then best, blen = rg, #r end
   end
   return best
 end
 
--- Walk path components through the tree starting from fs_ghost.children.
--- For each part: find matching child in current children list, then if there
--- are more parts, open that child (triggers lazy load) and descend.
+local function find_child(dir, name)
+  for _, child in ipairs(dir.children or {}) do
+    if child.filename == name then return child end
+  end
+  return nil
+end
+
+-- Walk path components through the tree starting from fs_ghost. Each
+-- intermediate directory is opened (which loads it). A component missing from
+-- an already loaded directory triggers one reload of that directory.
 local function walk_to(fs_ghost, parts, view)
   local nf = require("filetreeasy.node_factory")
 
-  -- Ensure fs_ghost's children are loaded (may not be on a fresh rebuild).
-  if not fs_ghost.children then
-    nf.load_children(fs_ghost, view)
-  end
+  if not fs_ghost.children then nf.activate(fs_ghost, view) end
 
-  local children = fs_ghost.children
-  if not children then return nil end
-
+  local dir = fs_ghost
   local node
   for i, part in ipairs(parts) do
-    node = nil
-    for _, child in ipairs(children) do
-      if child.filename == part then node = child; break end
+    node = find_child(dir, part)
+    if not node then
+      nf.refresh_dir(dir, view)
+      node = find_child(dir, part)
     end
     if not node then return nil end
     if i < #parts then
-      -- More parts remain: open this dir to load its children.
       if not node.is_dir then return nil end
       view:set_open(node, true)
-      children = node.children
-      if not children then return nil end
+      if not node.children then return nil end
+      dir = node
     end
   end
   return node
 end
 
 function M.reveal(path, view)
-  if not view then return end
+  if not view or util.is_url(path) then return end
 
   local roots   = require("filetreeasy.roots")
   local ft      = require("filetreeasy")
   local builder = require("filetreeasy.tree_builder")
 
-  path = vim.fn.fnamemodify(path, ":p"):gsub("/$", "")
+  path = util.norm(path)
 
-  local rg
+  -- 1. File under one of the displayed roots.
+  local rg = find_best_rg(path, view)
 
-  -- 1. Global registry: deepest match already in view → nothing to do.
-  --    If found but not yet displayed → add it as alt root.
-  local global_root = roots.find_best(path)
-  if global_root then
-    rg = find_best_rg(path, view)
-    if not rg then
-      -- Add the global root as an alt root alongside existing ones.
+  -- 2. File under a registered root that is not displayed: show it.
+  if not rg then
+    local global_root = roots.find_best(path)
+    if global_root then
       ft.add_alt_root(view, global_root)
       rg = find_best_rg(path, view)
     end
   end
 
-  -- 2. File is under one of the currently displayed roots.
-  if not rg then rg = find_best_rg(path, view) end
-
-  -- 3. Not found anywhere: add parent as new alt root.
+  -- 3. Not found anywhere: add the parent directory as a new alt root.
   if not rg then
-    local parent = vim.fn.fnamemodify(path, ":h")
-    roots.add(parent)
+    local parent = util.parent(path)
+    if vim.fn.isdirectory(parent) == 0 then return end
+    roots.add(parent, { alt = true })
     ft.add_alt_root(view, parent)
     rg = find_best_rg(path, view)
     if not rg then return end
@@ -84,17 +80,19 @@ function M.reveal(path, view)
   local fs_ghost = builder.get_fs_ghost(rg)
   if not fs_ghost then return end
 
-  local rel = path:sub(#rg.path + 2)
+  local rel = rg.path == "/" and path:sub(2) or path:sub(#rg.path + 2)
   if rel == "" then
-    if not view:is_node_visible(fs_ghost) then view:goto_node(fs_ghost) end
+    if not fs_ghost.ghost and not view:is_node_visible(fs_ghost) then
+      view:goto_node(fs_ghost)
+    end
     return
   end
 
+  if rg.is_alt and not view.open[rg] then view:set_open(rg, true) end
+
   local target = walk_to(fs_ghost, vim.split(rel, "/", { plain = true }), view)
-  if target then
-    if not view:is_node_visible(target) then
-      view:goto_node(target)
-    end
+  if target and not view:is_node_visible(target) then
+    view:goto_node(target)
   end
 end
 

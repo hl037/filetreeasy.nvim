@@ -4,7 +4,8 @@ File tree plugin built on [treeasy.nvim](https://github.com/hl037/treeasy.nvim).
 
 ## Requirements
 
-- treeasy.nvim
+- Neovim 0.10+
+- treeasy.nvim (with `tree.set_children`)
 - (optional) nvim-web-devicons
 
 ## Installation
@@ -73,6 +74,7 @@ require("filetreeasy").setup({
 
   buffer_sync            = true,   -- auto-reveal current file in tree on BufEnter
   auto_close_empty_roots = false,  -- remove alt roots when all their buffers close
+  watch_delay            = 100,    -- debounce delay (ms) of directory watchers
   collapse_alt_on_switch = false,  -- collapse alt roots when switching to another root
 
   plugins = {
@@ -91,6 +93,7 @@ require("filetreeasy").setup({
 | `FileTreeToggle` | Toggle the tree |
 | `FileTreeFocus` | Focus the tree window |
 | `FileTreeReveal` | Reveal current file in tree |
+| `FileTreeSetRoot [path]` | Replace all roots with a single main root (default: cwd) |
 | `FileTreeRootAdd [path]` | Add a root (default: cwd) |
 | `FileTreeRootRemove [path]` | Remove a root (default: cwd) |
 
@@ -117,7 +120,21 @@ FileTreeasy.nvim          ← plugin header
   file.lua
 ```
 
-The main root is set on first open (cwd). When navigating to a file outside all known roots, the file's parent directory is added as an **alt root** (collapsible, with `[X]` to close). Alt roots are also added from the global root registry if a match is found there.
+The root registry is global and survives closing the tree. When it is empty, opening the tree adds the cwd as main root. When navigating to a file outside all known roots, the file's parent directory is added as an **alt root** (collapsible, with `[X]` to close). Alt roots are also added from the global root registry if a match is found there.
+
+Directories are watched while they are displayed: changes on disk show up automatically (debounced by `watch_delay`, 100 ms by default). Reloading a directory keeps the open state of its subdirectories. A collapsed directory is no longer watched and is reloaded when opened again.
+
+To follow a project switch, replace the roots before opening the tree, e.g. with a project manager emitting `User ProjectChanged`:
+
+```lua
+vim.api.nvim_create_autocmd("User", {
+  pattern  = "ProjectChanged",
+  callback = function()
+    require("filetreeasy").set_root(vim.fn.getcwd())
+    vim.cmd("FileTreeOpen")
+  end,
+})
+```
 
 ## FS Operations (`m`)
 
@@ -145,7 +162,7 @@ Each file has a `[♠]` button. Click it to arm pick-window mode — button beco
 
 ## Git plugin (`filetreeasy.plugins.git`)
 
-Enabled by default. Uses `git status --porcelain` directly — no dependencies.
+Enabled by default. Runs `git status --porcelain` asynchronously — no dependencies. Untracked and ignored directories are reported as a whole (their content is not listed). Statuses are refreshed on `BufWritePost`, `FocusGained`, `ShellCmdPost`, `TermLeave`, file changes in the tree and changes inside the repository's git directory (staging, commit, checkout made outside Neovim).
 
 | Status | Icon | Color |
 |---|---|---|
@@ -161,15 +178,24 @@ Enabled by default. Uses `git status --porcelain` directly — no dependencies.
 
 ```lua
 local ft = require("filetreeasy")
-ft.roots().add("/some/path")
+ft.set_root("/some/path")                  -- replace every root, update open trees
+ft.main_root()                             -- first main root, or nil
+ft.roots().add("/some/path")               -- main root
+ft.roots().add("/other", { alt = true })   -- alt root
 ft.roots().remove("/some/path")
-ft.roots().get()     -- list of global roots
-ft.reload()          -- rebuild all views
+ft.roots().get()     -- list of root paths
+ft.roots().entries() -- list of { path, alt }
+ft.reload()          -- update open trees to match the registry
+ft.replace_root(old, new, { keep_state = true })
+                     -- roots equal to or below old move below new (same kind
+                     -- and position); open directories and cursor follow
 ```
+
+`reload()` keeps the sections whose root is unchanged as they are (open state, loaded content).
 
 ## Plugin system
 
-Each plugin exposes only `init(view)`:
+Each plugin exposes `init(view)` and optionally `teardown(view)`, called when the tree buffer is wiped out (tree closed). `teardown` must release everything `init` created (autocmds, timers...). Watches registered on `fte.watcher` are released by the core.
 
 ```lua
 function MyPlugin.init(view)
@@ -192,6 +218,12 @@ function MyPlugin.init(view)
   -- Filetreeasy hooks.
   table.insert(fte.hooks.fs_change,    function(dir_path) ... end)
   table.insert(fte.hooks.root_change,  function() ... end)
+
+  -- Loaded nodes by path: fte.nodes[path] = { [node] = true, ... }
+end
+
+function MyPlugin.teardown(view)
+  -- release what init created
 end
 
 MyPlugin.default_colors = {

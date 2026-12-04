@@ -3,7 +3,6 @@
 
 local M = {}
 
-local CLASS  = "filetreeasy"
 M.default_colors = {
   pick_win        = { fg = "#414868" },
   pick_win_active = { fg = "#e0af68", bold = true },
@@ -44,7 +43,7 @@ local function arm(path, view)
 
   s.path = path
   s.aug  = vim.api.nvim_create_augroup(
-    "filetreeasy_pick_win_" .. view.window, { clear = true }
+    "filetreeasy_pick_win_" .. view.buffer, { clear = true }
   )
   vim.api.nvim_create_autocmd("WinEnter", {
     group    = s.aug,
@@ -99,6 +98,10 @@ function M.init(view)
   add_handler("enter",    function(_, v) cancel(v) end)
   add_handler("open",     function(_, v) cancel(v) end)
   add_handler("collapse", function(_, v) cancel(v) end)
+end
+
+function M.teardown(view)
+  if view._filetreeasy.pick_win then disarm(view) end
 end
 
 return M

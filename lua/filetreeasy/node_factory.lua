@@ -1,6 +1,10 @@
 local treeasy = require("treeasy")
 local tree_m  = treeasy.tree
 local node_m  = treeasy.node
+local util    = require("filetreeasy.util")
+local bufinfo = require("filetreeasy.bufinfo")
+
+local uv = vim.uv or vim.loop
 
 local M = {}
 
@@ -24,7 +28,11 @@ local function file_icon(node, fte)
       if icon and hl then
         if not _icon_hls_registered[hl] then
           local def = vim.api.nvim_get_hl(0, { name = hl, link = false })
-          if def and next(def) then treeasy.set_colors("filetreeasy", { [hl] = def }) end
+          if def and next(def) then
+            local colors = vim.deepcopy(treeasy.get_colors("filetreeasy") or {})
+            colors[hl] = def
+            treeasy.set_colors("filetreeasy", colors)
+          end
           _icon_hls_registered[hl] = true
         end
         return "<c:" .. hl .. ">" .. icon .. "</c> "
@@ -35,18 +43,83 @@ local function file_icon(node, fte)
   return (fi and fi ~= "") and (fi .. " ") or ""
 end
 
--- ── buffer state ──────────────────────────────────────────────────────────────
+-- ── node index (path -> set of nodes, per view) ──────────────────────────────
 
-local function buf_state(node, fte)
-  local bufnr = vim.fn.bufnr(node.path)
-  if bufnr == -1 then return nil end
-  local ok, modified = pcall(function() return vim.bo[bufnr].modified end)
-  local is_current = fte.current_buf == bufnr
-  local visible = false
-  for _, win in ipairs(vim.api.nvim_list_wins()) do
-    if vim.api.nvim_win_get_buf(win) == bufnr then visible = true; break end
+local function index_add(fte, node)
+  if not fte then return end
+  local set = fte.nodes[node.path]
+  if not set then
+    set = {}
+    fte.nodes[node.path] = set
   end
-  return { modified = ok and modified or false, current = is_current, visible = visible }
+  set[node] = true
+end
+
+local function index_remove(fte, node)
+  if not node.path then return end
+  local set = fte.nodes[node.path]
+  if not set then return end
+  set[node] = nil
+  if next(set) == nil then fte.nodes[node.path] = nil end
+end
+
+-- Register a node that does not come from make_node (root sections).
+function M.index_node(node, fte)
+  index_add(fte, node)
+end
+
+-- All loaded nodes (including ghosts) whose path is exactly path.
+function M.find_nodes(view, path)
+  local out = {}
+  for node in pairs(view._filetreeasy.nodes[path] or {}) do
+    out[#out + 1] = node
+  end
+  return out
+end
+
+-- Stop watching and unindex node and all its loaded descendants.
+function M.drop_subtree(node, view)
+  local fte = view._filetreeasy
+  fte.watcher:unwatch(node)
+  index_remove(fte, node)
+  if node.children then
+    for _, child in ipairs(node.children) do M.drop_subtree(child, view) end
+  end
+end
+
+-- ── buffer markers ────────────────────────────────────────────────────────────
+
+local function marker_sig(path, fte)
+  local st = bufinfo.state(path, fte.current_buf)
+  if not st then return "" end
+  return (st.current and "c" or (st.visible and "v" or ""))
+    .. (st.modified and "m" or "")
+end
+
+-- Update the nodes whose current/visible/modified state changed since the
+-- previous call.
+function M.refresh_markers(view)
+  local fte  = view._filetreeasy
+  local old  = fte.marks or {}
+  local new  = {}
+  for path in pairs(bufinfo.index().by_path) do
+    if fte.nodes[path] then
+      local sig = marker_sig(path, fte)
+      if sig ~= "" then new[path] = sig end
+    end
+  end
+  local function update(path)
+    for node in pairs(fte.nodes[path] or {}) do
+      if not node.ghost then tree_m.update_node(node) end
+    end
+  end
+  for path, sig in pairs(new) do
+    if old[path] ~= sig then update(path) end
+  end
+  for path in pairs(old) do
+    if not new[path] then update(path) end
+  end
+  fte.marks = new
 end
 
 -- ── label pipeline ────────────────────────────────────────────────────────────
@@ -76,7 +149,7 @@ local function make_text(node, view, is_open)
   elseif node.is_dir then
     label = "<c:dir>" .. label .. "</c>"
   else
-    local st = buf_state(node, fte)
+    local st = bufinfo.state(node.path, fte.current_buf)
     if st then
       if st.current then
         label = "<c:current>" .. label .. "</c>"
@@ -92,6 +165,40 @@ local function make_text(node, view, is_open)
   return { prefix .. label .. suffix }
 end
 
+-- ── directory scanning ────────────────────────────────────────────────────────
+
+-- Sorted entries of dir (directories first), or nil when dir is unreadable.
+local function scan(dir)
+  local fd = uv.fs_scandir(dir)
+  if not fd then return nil end
+  local dirs, files = {}, {}
+  while true do
+    local name, typ = uv.fs_scandir_next(fd)
+    if not name then break end
+    local p = util.join(dir, name)
+    if not typ or typ == "unknown" then
+      local st = uv.fs_lstat(p)
+      typ = st and st.type or "file"
+    end
+    local e = { name = name, path = p, is_link = typ == "link", is_dir = typ == "directory" }
+    if e.is_link then
+      e.link_target = uv.fs_readlink(p)
+      local rs = uv.fs_stat(p)
+      e.is_dir = rs ~= nil and rs.type == "directory"
+      e.ino    = rs and rs.ino
+    elseif e.is_dir then
+      local st = uv.fs_stat(p)
+      e.ino = st and st.ino
+    end
+    table.insert(e.is_dir and dirs or files, e)
+  end
+  local function by_name(a, b) return a.name < b.name end
+  table.sort(dirs, by_name)
+  table.sort(files, by_name)
+  for _, f in ipairs(files) do dirs[#dirs + 1] = f end
+  return dirs
+end
+
 -- ── plugin handler dispatch ───────────────────────────────────────────────────
 
 local function run_plugin_handlers(event, node, view, ctx)
@@ -103,17 +210,100 @@ local function run_plugin_handlers(event, node, view, ctx)
   return false
 end
 
+-- ── directory lifecycle ───────────────────────────────────────────────────────
+--
+-- A directory is "active" while its content is displayed (open, or ghost):
+-- its children are loaded and it is watched. Collapsing a directory
+-- deactivates it and its loaded descendants; opening it again refreshes it
+-- and every descendant that is still marked open in the view.
+
+local function on_dir_event(node, view)
+  local cascade = M.refresh_dir(node, view)
+  for _, child in ipairs(cascade) do
+    if view.open[child] then M.activate(child, view) end
+  end
+  for _, fn in ipairs(view._filetreeasy.hooks.fs_change) do fn(node.path) end
+end
+
+local make_node
+
+-- Reload the children of node from disk. Existing child nodes are kept when
+-- their name and kind are unchanged, so their open state and loaded subtree
+-- survive. Starts watching node.
+-- Returns the reused child directories whose inode changed (directory
+-- removed and recreated): their content must be reloaded by the caller.
+function M.refresh_dir(node, view)
+  local fte     = view._filetreeasy
+  local entries = scan(node.path) or {}
+
+  -- children set to nil by external code: the previous children are compared
+  -- (and dropped when absent) as if they were still there.
+  if node.children == nil and node._loaded_children then
+    node.children = node._loaded_children
+  end
+
+  local old = {}
+  for _, child in ipairs(node.children or {}) do old[child.name] = child end
+
+  local children, cascade, changed = {}, {}, {}
+  for i, e in ipairs(entries) do
+    local child = old[e.name]
+    if child and child.is_dir == e.is_dir and child.is_link == e.is_link then
+      old[e.name] = nil
+      if child.link_target ~= e.link_target then
+        child.link_target = e.link_target
+        changed[#changed + 1] = child
+      end
+      if child.is_dir and child.ino ~= e.ino then
+        child.ino = e.ino
+        if child.children then cascade[#cascade + 1] = child end
+      end
+    else
+      child = make_node(node, e, i, fte)
+    end
+    children[i] = child
+  end
+
+  for _, child in pairs(old) do M.drop_subtree(child, view) end
+  tree_m.set_children(node, children)
+  node._loaded_children = children
+  for _, child in ipairs(changed) do tree_m.update_node(child) end
+
+  fte.watcher:watch(node, node.path, function() on_dir_event(node, view) end)
+  return cascade
+end
+
+-- Refresh node and every loaded descendant marked open in the view.
+function M.activate(node, view)
+  M.refresh_dir(node, view)
+  for _, child in ipairs(node.children or {}) do
+    if child.is_dir and child.children and view.open[child] then
+      M.activate(child, view)
+    end
+  end
+end
+
+-- Stop watching node and its loaded descendants (children stay loaded).
+function M.deactivate(node, view)
+  view._filetreeasy.watcher:unwatch(node)
+  for _, child in ipairs(node.children or {}) do
+    if child.is_dir and child.children then M.deactivate(child, view) end
+  end
+end
+
+-- Alias of refresh_dir.
+M.load_children = M.refresh_dir
+
 -- ── shared handlers (one function per type, no closures) ─────────────────────
 
 local function h_dir_open(node, view, ctx)
   run_plugin_handlers("open", node, view, ctx)
-  if node.children ~= nil then return end
-  M.load_children(node, view)
+  M.activate(node, view)
 end
 
 local function h_dir_collapse(node, view, ctx)
   run_plugin_handlers("collapse", node, view, ctx)
-  require("filetreeasy.watcher").unwatch(node.path)
+  M.deactivate(node, view)
 end
 
 local function h_dir_enter(node, view, ctx)
@@ -149,7 +339,7 @@ local function close_alt_root(node, view)
   for _, buf in ipairs(vim.api.nvim_list_bufs()) do
     if vim.api.nvim_buf_is_loaded(buf) then
       local path = vim.api.nvim_buf_get_name(buf)
-      if path ~= "" and (path == node.path or path:sub(1, #node.path + 1) == node.path .. "/") then
+      if path ~= "" and util.is_under(path, node.path) then
         table.insert(bufs_to_close, buf)
         if vim.bo[buf].modified then table.insert(modified, buf) end
       end
@@ -178,23 +368,7 @@ local function close_alt_root(node, view)
   end
 end
 
--- ── alt root shared handlers ─────────────────────────────────────────────────
-
-local function h_alt_open(node, view, ctx)
-  run_plugin_handlers("open", node, view, ctx)
-  if node.children ~= nil then return end
-  M.load_children(node, view)
-end
-
-local function h_alt_collapse(node, view, ctx)
-  run_plugin_handlers("collapse", node, view, ctx)
-  require("filetreeasy.watcher").unwatch(node.path)
-end
-
-local function h_alt_enter(node, view, ctx)
-  run_plugin_handlers("enter", node, view, ctx)
-  view:_handle_event("toggle_collapse", node, ctx)
-end
+-- ── alt root handlers ─────────────────────────────────────────────────────────
 
 local function h_alt_click(node, view, ctx)
   if ctx.label_pos.col_index < 0 then return end
@@ -208,33 +382,15 @@ local function h_alt_click(node, view, ctx)
   view:_handle_event("toggle_collapse", node, ctx)
 end
 
--- ── alt root text ─────────────────────────────────────────────────────────────
-
-local function alt_root_open_text(node)
-  local path_tag = "<c:ft_root_path>" .. node.path .. "</c>"
-  return { "", "<c:ft_root_delete><a:delete_root>[X]</a></c> " .. path_tag }
-end
-
-local function alt_root_collapsed_text(node)
+local function alt_root_text(node)
   local path_tag = "<c:ft_root_path>" .. node.path .. "</c>"
   return { "", "<c:ft_root_delete><a:delete_root>[X]</a></c> " .. path_tag }
 end
 
 -- ── public: make alt root node ────────────────────────────────────────────────
 
-function M.make_alt_root_node(root_path, parent, index)
-  root_path = vim.fn.fnamemodify(root_path, ":p"):gsub("/$", "")
-
-  -- Count buffers already open under this path.
-  local buf_count = 0
-  for _, buf in ipairs(vim.api.nvim_list_bufs()) do
-    if vim.api.nvim_buf_is_loaded(buf) then
-      local p = vim.api.nvim_buf_get_name(buf)
-      if p ~= "" and (p == root_path or p:sub(1, #root_path + 1) == root_path .. "/") then
-        buf_count = buf_count + 1
-      end
-    end
-  end
+function M.make_alt_root_node(root_path, parent, index, fte)
+  root_path = util.norm(root_path)
   local n = node_m.new({ parent = parent, index = index })
   n.path          = root_path
   n.name          = vim.fn.fnamemodify(root_path, ":t")
@@ -243,15 +399,15 @@ function M.make_alt_root_node(root_path, parent, index)
   n.is_root_ghost = true
   n.is_alt        = true
   n.deletable     = true
-  n.buf_count     = buf_count
-  n.children      = nil  -- lazy
-  n.open_text      = alt_root_open_text
-  n.collapsed_text = alt_root_collapsed_text
-  n.handler["open"]     = h_alt_open
-  n.handler["collapse"] = h_alt_collapse
-  n.handler["enter"]    = h_alt_enter
+  n.children      = nil  -- loaded when opened
+  n.open_text      = alt_root_text
+  n.collapsed_text = alt_root_text
+  n.handler["open"]     = h_dir_open
+  n.handler["collapse"] = h_dir_collapse
+  n.handler["enter"]    = h_dir_enter
   n.handler["click"]    = h_alt_click
   n.handler["menu"]     = h_menu
+  index_add(fte, n)
   return n
 end
 
@@ -264,14 +420,17 @@ local function file_text(node, view)          return make_text(node, view, false
 
 -- ── node constructor ──────────────────────────────────────────────────────────
 
-local function make_node(parent, name, path, is_dir, index, fte)
+make_node = function(parent, e, index, fte)
   local n = node_m.new({ parent = parent, index = index })
-  n.path     = path
-  n.name     = name
-  n.filename = name
-  n.is_dir   = is_dir
+  n.path        = e.path
+  n.name        = e.name
+  n.filename    = e.name
+  n.is_dir      = e.is_dir
+  n.is_link     = e.is_link
+  n.link_target = e.link_target
+  n.ino         = e.ino
 
-  if is_dir then
+  if e.is_dir then
     n.children       = nil
     n.open_text      = dir_open_text
     n.collapsed_text = dir_collapsed_text
@@ -287,94 +446,28 @@ local function make_node(parent, name, path, is_dir, index, fte)
   end
   n.handler["menu"] = h_menu
 
+  index_add(fte, n)
   return n
 end
 
 -- ── public API ────────────────────────────────────────────────────────────────
 
-function M.load_children(node, view)
-  local fte     = view._filetreeasy
-  node.children = {}
-  local ok, entries = pcall(vim.fn.readdir, node.path)
-  if not ok or type(entries) ~= "table" then return end
-
-  local dirs, files = {}, {}
-  for _, name in ipairs(entries) do
-    if name ~= "." and name ~= ".." then
-      local p    = node.path .. "/" .. name
-      local stat = vim.loop.fs_lstat(p)
-      if stat then
-        local is_link     = stat.type == "link"
-        local link_target = nil
-        local real_type   = stat.type
-        if is_link then
-          link_target = vim.loop.fs_readlink(p)
-          local rs = vim.loop.fs_stat(p)
-          real_type = rs and rs.type or "file"
-        end
-        local t = { name = name, path = p, is_link = is_link, link_target = link_target }
-        if real_type == "directory" then
-          table.insert(dirs, t)
-        else
-          table.insert(files, t)
-        end
-      end
-    end
-  end
-
-  table.sort(dirs,  function(a, b) return a.name < b.name end)
-  table.sort(files, function(a, b) return a.name < b.name end)
-
-  local idx = 1
-  for _, e in ipairs(dirs) do
-    local n = make_node(node, e.name, e.path, true, idx, fte)
-    n.is_link = e.is_link; n.link_target = e.link_target
-    node.children[idx] = n; idx = idx + 1
-  end
-  for _, e in ipairs(files) do
-    local n = make_node(node, e.name, e.path, false, idx, fte)
-    n.is_link = e.is_link; n.link_target = e.link_target
-    node.children[idx] = n; idx = idx + 1
-  end
-
-  -- Watch this directory; fire hooks on change.
-  require("filetreeasy.watcher").watch(node.path, function(dir_path)
-    if not node.children then return end
-    require("filetreeasy.watcher").unwatch(node.path)
-    node.children = nil
-    M.load_children(node, view)
-    tree_m.update_node(node)
-    for _, fn in ipairs(fte.hooks.fs_change) do fn(dir_path) end
-  end)
-end
-
--- Walk all currently-loaded file/dir nodes in the tree (skip ghosts/headers).
--- fn(node) is called on each node; return true to stop early.
+-- Call fn(node) on every loaded file/dir node (ghosts excluded).
+-- Return true from fn to stop early.
 function M.walk_loaded(view, fn)
-  local builder = require("filetreeasy.tree_builder")
-  local function recurse(node)
-    if node.path and not node.ghost then
-      if fn(node) then return true end
+  for _, set in pairs(view._filetreeasy.nodes) do
+    for node in pairs(set) do
+      if not node.ghost and fn(node) then return end
     end
-    if node.children then
-      for _, child in ipairs(node.children) do
-        if recurse(child) then return true end
-      end
-    end
-  end
-  for _, rg in ipairs(builder.get_root_nodes(view)) do
-    local fs_ghost = builder.get_fs_ghost(rg)
-    if fs_ghost then recurse(fs_ghost) end
   end
 end
 
--- Find the loaded node matching path exactly, or nil.
+-- A loaded non-ghost node matching path exactly, or nil.
 function M.find_loaded_node(view, path)
-  local found
-  M.walk_loaded(view, function(node)
-    if node.path == path then found = node; return true end
-  end)
-  return found
+  for node in pairs(view._filetreeasy.nodes[path] or {}) do
+    if not node.ghost then return node end
+  end
+  return nil
 end
 
 function M.clear_loaded()
@@ -383,10 +476,10 @@ end
 
 function M.open_file(node, view)
   -- If the file is already visible in a window, just focus it.
-  local bufnr = vim.fn.bufnr(node.path)
-  if bufnr ~= -1 then
+  local bufnr = bufinfo.find(node.path)
+  if bufnr then
     for _, win in ipairs(vim.api.nvim_list_wins()) do
-      if vim.api.nvim_win_get_buf(win) == bufnr and win ~= view.window then
+      if win ~= view.window and vim.api.nvim_win_get_buf(win) == bufnr then
         vim.api.nvim_set_current_win(win)
         return
       end
@@ -414,7 +507,7 @@ function M.get_edit_win(view)
     if bt == "" or bt == "acwrite" then return cur end
   end
   for _, win in ipairs(vim.api.nvim_list_wins()) do
-    if win ~= tree_win then
+    if win ~= tree_win and vim.api.nvim_win_get_config(win).relative == "" then
       local bt = vim.bo[vim.api.nvim_win_get_buf(win)].buftype
       if bt == "" or bt == "acwrite" then return win end
     end

@@ -1,6 +1,7 @@
 local treeasy = require("treeasy")
 local tree_m  = treeasy.tree
 local node_m  = treeasy.node
+local util    = require("filetreeasy.util")
 
 local M = {}
 local CLASS = "filetreeasy"
@@ -50,13 +51,8 @@ end
 
 -- ── root header ───────────────────────────────────────────────────────────────
 
-local function root_header_text(node, view)
-  local rg = node._root_ghost
-  local path_tag = "<c:ft_root_path>" .. rg.path .. "</c>"
-  local line = rg.deletable
-    and ("<c:ft_root_delete><a:delete_root>[X]</a></c> " .. path_tag)
-    or  path_tag
-  return { "", line }
+local function root_header_text(node)
+  return { "", "<c:ft_root_path>" .. node._root_ghost.path .. "</c>" }
 end
 
 local function make_root_header(root_ghost, parent, index)
@@ -64,61 +60,79 @@ local function make_root_header(root_ghost, parent, index)
   n._root_ghost    = root_ghost
   n.open_text      = root_header_text
   n.collapsed_text = root_header_text
-  n.handler["click"] = function(node, view, ctx)
-    for _, area in ipairs(ctx.areas or {}) do
-      if area == "delete_root" then
-        require("filetreeasy.roots").remove(node._root_ghost.path)
-        require("filetreeasy").reload()
-        return true
-      end
-    end
-  end
   return n
 end
 
 -- ── root section ──────────────────────────────────────────────────────────────
 --
--- Structure:
---   fte_ghost  (ghost, is_root_ghost, path, deletable, buf_count)
+-- Main root structure:
+--   fte_ghost  (ghost, is_root_ghost, path)
 --     root_header
---     fs_ghost   (ghost, path — children loaded by expand_roots / load_children)
+--     fs_ghost   (ghost, path — children loaded by expand_root)
+--
+-- Alt root: a single collapsible node (see node_factory.make_alt_root_node).
 
-local function make_root_section(root_path, parent, index, deletable)
-  root_path = vim.fn.fnamemodify(root_path, ":p"):gsub("/$", "")
+local function make_main_section(root_path, parent, index, fte)
+  root_path = util.norm(root_path)
 
-  -- fte dir ghost
   local fte_ghost = node_m.new({ parent = parent, index = index })
   fte_ghost.ghost         = true
   fte_ghost.is_root_ghost = true
   fte_ghost.path          = root_path
-  fte_ghost.deletable     = deletable or false
-  fte_ghost.buf_count     = 0
+  fte_ghost.deletable     = false
   fte_ghost.children      = {}
 
-  -- header (child 1)
-  local header = make_root_header(fte_ghost, fte_ghost, 1)
-  fte_ghost.children[1] = header
+  fte_ghost.children[1] = make_root_header(fte_ghost, fte_ghost, 1)
 
-  -- fs ghost (child 2) — a ghost whose children = contents of root_path
   local fs_ghost = node_m.new({ parent = fte_ghost, index = 2 })
   fs_ghost.ghost    = true
   fs_ghost.path     = root_path
   fs_ghost.name     = vim.fn.fnamemodify(root_path, ":t")
   fs_ghost.filename = fs_ghost.name
-  fs_ghost.is_dir   = true   -- so load_children works on it
-  fs_ghost.children = nil    -- loaded by expand_roots
+  fs_ghost.is_dir   = true
+  fs_ghost.children = nil
   fte_ghost.children[2] = fs_ghost
+  require("filetreeasy.node_factory").index_node(fs_ghost, fte)
 
-  return fte_ghost, fs_ghost
+  return fte_ghost
+end
+
+-- Build the node of a root registry entry ({ path, alt }).
+function M.make_section(entry, parent, index, fte)
+  if entry.alt then
+    return require("filetreeasy.node_factory").make_alt_root_node(entry.path, parent, index, fte)
+  end
+  return make_main_section(entry.path, parent, index, fte)
+end
+
+-- Root registry entries from entries ({ path, alt } tables) or from a list of
+-- paths, in which case paths listed in deletable_set ({ [path] = true }) are
+-- alt roots.
+function M.normalize_entries(list, deletable_set)
+  local out = {}
+  for i, item in ipairs(list or {}) do
+    if type(item) == "string" then
+      local path = util.norm(item)
+      local alt  = deletable_set ~= nil
+        and (deletable_set[item] == true or deletable_set[path] == true)
+      out[i] = { path = path, alt = alt }
+    else
+      out[i] = { path = util.norm(item.path), alt = item.alt == true }
+    end
+  end
+  return out
+end
+
+local function section_key(path, is_alt)
+  return (is_alt and "alt:" or "main:") .. path
 end
 
 -- ── public API ────────────────────────────────────────────────────────────────
 
-function M.build(roots_list, fte, deletable_set)
+function M.build(entries, fte, deletable_set)
+  entries = M.normalize_entries(entries, deletable_set)
   setup_class(fte.plugins)
-  M.clear_tree(fte)
-
-  deletable_set = deletable_set or {}
+  require("filetreeasy.node_factory").clear_loaded()
 
   local ghost = node_m.new()
   ghost.ghost    = true
@@ -129,22 +143,50 @@ function M.build(roots_list, fte, deletable_set)
   plugin_header.collapsed_text = plugin_header.open_text
   ghost.children[1] = plugin_header
 
-  local nf = require("filetreeasy.node_factory")
-  for i, root_path in ipairs(roots_list) do
-    local node
-    if deletable_set[root_path] then
-      -- Alt root: simple collapsible node, children loaded lazily.
-      node = nf.make_alt_root_node(root_path, ghost, i + 1)
-    else
-      -- Main root: fte_ghost > header + fs_ghost structure.
-      node = make_root_section(root_path, ghost, i + 1, false)
-    end
-    ghost.children[i + 1] = node
+  for i, entry in ipairs(entries) do
+    ghost.children[i + 1] = M.make_section(entry, ghost, i + 1, fte)
   end
 
   local t = tree_m.new({ class = CLASS, root = ghost })
   fte.tree = t
   return t
+end
+
+-- Make the root sections of view match entries. Sections whose path and kind
+-- are unchanged are kept as is (open state, loaded content, watchers).
+function M.sync_roots(view, entries)
+  entries     = M.normalize_entries(entries)
+  local nf    = require("filetreeasy.node_factory")
+  local ghost = view._filetreeasy.tree.root
+
+  local existing = {}
+  for _, rg in ipairs(M.get_root_nodes(view)) do
+    existing[section_key(rg.path, rg.is_alt)] = rg
+  end
+
+  local children = { ghost.children[1] }
+  local added    = {}
+  for i, entry in ipairs(entries) do
+    local key  = section_key(util.norm(entry.path), entry.alt)
+    local node = existing[key]
+    if node then
+      existing[key] = nil
+    else
+      node = M.make_section(entry, ghost, i + 1, view._filetreeasy)
+      added[#added + 1] = node
+    end
+    children[#children + 1] = node
+  end
+
+  for _, rg in pairs(existing) do nf.drop_subtree(rg, view) end
+  tree_m.set_children(ghost, children)
+  for _, rg in ipairs(added) do M.expand_root(rg, view) end
+end
+
+-- Reset the devicons highlight cache and stop every watch of fte.
+function M.clear_tree(fte)
+  require("filetreeasy.node_factory").clear_loaded()
+  if fte and fte.watcher then fte.watcher:unwatch_all() end
 end
 
 function M.get_root_nodes(view)
@@ -164,11 +206,6 @@ function M.get_fs_ghost(rg)
   return rg.children and rg.children[2]
 end
 
-function M.clear_tree(fte)
-  require("filetreeasy.node_factory").clear_loaded()
-  require("filetreeasy.watcher").unwatch_all()
-end
-
 function M.open_window(tree, fte)
   local cmd = fte.side == "right" and "botright" or "topleft"
   vim.cmd(cmd .. " " .. fte.width .. "vsplit")
@@ -179,22 +216,26 @@ function M.open_window(tree, fte)
   for _, p in ipairs(fte.plugins) do
     if p.init then p.init(view) end
   end
+  vim.api.nvim_create_autocmd("BufWipeout", {
+    buffer   = view.buffer,
+    once     = true,
+    callback = function() require("filetreeasy").teardown(view) end,
+  })
   return view
 end
 
-function M.expand_roots(tree, view)
-  local nf = require("filetreeasy.node_factory")
-  for _, rg in ipairs(M.get_root_nodes(view)) do
+-- Load and open one root section.
+function M.expand_root(rg, view)
+  if rg.is_alt then
+    view:set_open(rg, true)
+  else
     local fs = M.get_fs_ghost(rg)
-    if fs then
-      if rg.is_alt then
-        -- Alt root: trigger open handler to lazy-load + expand.
-        view:set_open(rg, true)
-      else
-        nf.load_children(fs, view)
-      end
-    end
+    if fs then require("filetreeasy.node_factory").activate(fs, view) end
   end
+end
+
+function M.expand_roots(_, view)
+  for _, rg in ipairs(M.get_root_nodes(view)) do M.expand_root(rg, view) end
 end
 
 return M
