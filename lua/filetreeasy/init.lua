@@ -5,8 +5,8 @@ local function views() return require("filetreeasy.views") end
 -- ── setup ─────────────────────────────────────────────────────────────────────
 
 function M.setup(opts)
-  if not require("treeasy").tree.set_children then
-    vim.notify("[filetreeasy] treeasy.nvim is too old (tree.set_children missing): update it",
+  if not require("treeasy").tree.reconcile then
+    vim.notify("[filetreeasy] treeasy.nvim is too old (tree.reconcile missing): update it",
       vim.log.levels.ERROR)
   end
 

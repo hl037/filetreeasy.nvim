@@ -77,11 +77,16 @@ function M.find_nodes(view, path)
   return out
 end
 
--- Stop watching and unindex node and all its loaded descendants.
-function M.drop_subtree(node, view)
+-- Stop watching and unindex node, without its descendants.
+function M.drop_node(node, view)
   local fte = view._filetreeasy
   fte.watcher:unwatch(node)
   index_remove(fte, node)
+end
+
+-- Stop watching and unindex node and all its loaded descendants.
+function M.drop_subtree(node, view)
+  M.drop_node(node, view)
   if node.children then
     for _, child in ipairs(node.children) do M.drop_subtree(child, view) end
   end
@@ -227,9 +232,15 @@ end
 
 local make_node
 
--- Reload the children of node from disk. Existing child nodes are kept when
--- their name and kind are unchanged, so their open state and loaded subtree
--- survive. Starts watching node.
+-- Child key: an entry whose name or kind (directory, link) changes is a new
+-- node.
+local function entry_key(e)
+  return (e.is_dir and "d" or "f") .. (e.is_link and "l" or "-") .. e.name
+end
+
+-- Reload the children of node from disk with tree.reconcile. Existing child
+-- nodes are kept when their name and kind are unchanged, so their open state
+-- and loaded subtree survive. Starts watching node.
 -- Returns the reused child directories whose inode changed (directory
 -- removed and recreated): their content must be reloaded by the caller.
 function M.refresh_dir(node, view)
@@ -242,32 +253,24 @@ function M.refresh_dir(node, view)
     node.children = node._loaded_children
   end
 
-  local old = {}
-  for _, child in ipairs(node.children or {}) do old[child.name] = child end
-
-  local children, cascade, changed = {}, {}, {}
-  for i, e in ipairs(entries) do
-    local child = old[e.name]
-    if child and child.is_dir == e.is_dir and child.is_link == e.is_link then
-      old[e.name] = nil
-      if child.link_target ~= e.link_target then
-        child.link_target = e.link_target
-        changed[#changed + 1] = child
-      end
+  local cascade = {}
+  tree_m.reconcile(node, entries, {
+    key    = entry_key,
+    create = function(e, parent) return make_node(parent, e, 1, fte) end,
+    update = function(child, e)
       if child.is_dir and child.ino ~= e.ino then
         child.ino = e.ino
         if child.children then cascade[#cascade + 1] = child end
       end
-    else
-      child = make_node(node, e, i, fte)
-    end
-    children[i] = child
-  end
-
-  for _, child in pairs(old) do M.drop_subtree(child, view) end
-  tree_m.set_children(node, children)
-  node._loaded_children = children
-  for _, child in ipairs(changed) do tree_m.update_node(child) end
+      if child.link_target ~= e.link_target then
+        child.link_target = e.link_target
+        return true
+      end
+      return false
+    end,
+    delete = function(child) M.drop_node(child, view) end,
+  })
+  node._loaded_children = node.children
 
   fte.watcher:watch(node, node.path, function() on_dir_event(node, view) end)
   return cascade
@@ -402,6 +405,7 @@ function M.make_alt_root_node(root_path, parent, index, fte, pinned)
   n.is_alt        = true
   n.deletable     = true
   n.pinned        = pinned or false
+  n.key           = "alt:" .. root_path  -- section key, see tree_builder.sync_roots
   n.children      = nil  -- loaded when opened
   n.open_text      = alt_root_text
   n.collapsed_text = alt_root_text

@@ -72,10 +72,16 @@ end
 --
 -- Alt root: a single collapsible node (see node_factory.make_alt_root_node).
 
+-- Key of a root section among the children of the tree root.
+local function section_key(path, is_alt)
+  return (is_alt and "alt:" or "main:") .. path
+end
+
 local function make_main_section(root_path, parent, index, fte)
   root_path = util.norm(root_path)
 
   local fte_ghost = node_m.new({ parent = parent, index = index })
+  fte_ghost.key           = section_key(root_path, false)
   fte_ghost.ghost         = true
   fte_ghost.is_root_ghost = true
   fte_ghost.path          = root_path
@@ -124,8 +130,13 @@ function M.normalize_entries(list, deletable_set)
   return out
 end
 
-local function section_key(path, is_alt)
-  return (is_alt and "alt:" or "main:") .. path
+-- First child of the tree root.
+local function make_plugin_header(parent)
+  local n = node_m.new({ parent = parent, index = 1 })
+  n.key            = "header"
+  n.open_text      = function() return { "<c:ft_header>FileTreeasy.nvim</c>" } end
+  n.collapsed_text = n.open_text
+  return n
 end
 
 -- ── public API ────────────────────────────────────────────────────────────────
@@ -139,10 +150,7 @@ function M.build(entries, fte, deletable_set)
   ghost.ghost    = true
   ghost.children = {}
 
-  local plugin_header = node_m.new({ parent = ghost, index = 1 })
-  plugin_header.open_text      = function() return { "<c:ft_header>FileTreeasy.nvim</c>" } end
-  plugin_header.collapsed_text = plugin_header.open_text
-  ghost.children[1] = plugin_header
+  ghost.children[1] = make_plugin_header(ghost)
 
   for i, entry in ipairs(entries) do
     ghost.children[i + 1] = M.make_section(entry, ghost, i + 1, fte)
@@ -153,34 +161,31 @@ function M.build(entries, fte, deletable_set)
   return t
 end
 
--- Make the root sections of view match entries. Sections whose path and kind
--- are unchanged are kept as is (open state, loaded content, watchers).
+-- Make the root sections of view match entries with tree.reconcile. Sections
+-- whose path and kind are unchanged are kept as is (open state, loaded
+-- content, watchers).
 function M.sync_roots(view, entries)
   entries     = M.normalize_entries(entries)
   local nf    = require("filetreeasy.node_factory")
-  local ghost = view._filetreeasy.tree.root
+  local fte   = view._filetreeasy
 
-  local existing = {}
-  for _, rg in ipairs(M.get_root_nodes(view)) do
-    existing[section_key(rg.path, rg.is_alt)] = rg
-  end
+  local specs = { { header = true } }
+  for _, entry in ipairs(entries) do specs[#specs + 1] = entry end
 
-  local children = { ghost.children[1] }
-  local added    = {}
-  for i, entry in ipairs(entries) do
-    local key  = section_key(util.norm(entry.path), entry.alt)
-    local node = existing[key]
-    if node then
-      existing[key] = nil
-    else
-      node = M.make_section(entry, ghost, i + 1, view._filetreeasy)
+  local added = {}
+  tree_m.reconcile(fte.tree.root, specs, {
+    key = function(spec)
+      if spec.header then return "header" end
+      return section_key(spec.path, spec.alt)
+    end,
+    create = function(spec, parent)
+      if spec.header then return make_plugin_header(parent) end
+      local node = M.make_section(spec, parent, 1, fte)
       added[#added + 1] = node
-    end
-    children[#children + 1] = node
-  end
-
-  for _, rg in pairs(existing) do nf.drop_subtree(rg, view) end
-  tree_m.set_children(ghost, children)
+      return node
+    end,
+    delete = function(node) nf.drop_node(node, view) end,
+  })
   for _, rg in ipairs(added) do M.expand_root(rg, view) end
 end
 

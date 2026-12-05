@@ -5,7 +5,7 @@ File tree plugin built on [treeasy.nvim](https://github.com/hl037/treeasy.nvim).
 ## Requirements
 
 - Neovim 0.10+
-- treeasy.nvim (with `tree.set_children`)
+- treeasy.nvim (with `tree.reconcile`)
 - (optional) nvim-web-devicons
 
 ## Installation
