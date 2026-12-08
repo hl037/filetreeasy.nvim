@@ -17,6 +17,7 @@ local CORE_COLORS = {
   ft_header      = { fg = "#565f89", bold = true },
   ft_root_path   = { fg = "#7aa2f7", bold = true },
   ft_root_delete = { fg = "#f7768e", bold = true },
+  cut            = { fg = "#565f89", strikethrough = true },
 }
 
 local function setup_class(plugins)
@@ -32,15 +33,20 @@ local function setup_class(plugins)
     })
   end
 
-  if treeasy.get_colors(CLASS) == nil then
-    local colors = vim.deepcopy(CORE_COLORS)
-    for _, p in ipairs(plugins) do
-      if p.default_colors then
-        for name, def in pairs(p.default_colors) do colors[name] = def end
-      end
+  -- Default colors fill the names missing from the colors already set.
+  local current = treeasy.get_colors(CLASS)
+  local colors  = vim.deepcopy(CORE_COLORS)
+  for _, p in ipairs(plugins) do
+    if p.default_colors then
+      for name, def in pairs(p.default_colors) do colors[name] = def end
     end
-    treeasy.set_colors(CLASS, colors)
   end
+  local missing = current == nil
+  for name, def in pairs(current or {}) do colors[name] = def end
+  for name in pairs(colors) do
+    if current and current[name] == nil then missing = true end
+  end
+  if missing then treeasy.set_colors(CLASS, colors) end
 
   if not treeasy.get_symbols(CLASS) then
     treeasy.set_symbols(CLASS, {
@@ -219,6 +225,7 @@ function M.open_window(tree, fte)
   local view = treeasy.attach_tree(win, tree)
   view._filetreeasy = fte
   require("filetreeasy.views").register(view)
+  require("filetreeasy.clipboard").attach(view)
   for _, p in ipairs(fte.plugins) do
     if p.init then p.init(view) end
   end

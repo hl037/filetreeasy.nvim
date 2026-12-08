@@ -94,23 +94,43 @@ local function do_add(node, view)
   end)
 end
 
+-- Move src to dest (absolute paths), creating the parent directories of dest
+-- and renaming the buffers below src. Returns true, or false and a message.
+function M.move_path(src, dest)
+  if exists(dest) then return false, "Already exists: " .. dest end
+  if util.is_under(dest, src) then return false, "Cannot move into itself: " .. dest end
+  mkdir_p(util.parent(dest))
+  if vim.fn.rename(src, dest) ~= 0 then return false, "Move failed: " .. src end
+  rename_buffers(src, dest)
+  return true
+end
+
+-- Copy src to dest (absolute paths, directories recursively), creating the
+-- parent directories of dest. Returns true, or false and a message.
+function M.copy_path(src, dest)
+  if exists(dest) then return false, "Already exists: " .. dest end
+  if util.is_under(dest, src) then return false, "Cannot copy into itself: " .. dest end
+  mkdir_p(util.parent(dest))
+  local out = vim.fn.system({ "cp", "-r", "--", src, dest })
+  if vim.v.shell_error ~= 0 then return false, "Copy failed: " .. out end
+  return true
+end
+
+-- Reload the displayed directories dirs in every view.
+function M.refresh_all(dirs)
+  require("filetreeasy.views").each(function(view)
+    refresh(view, unpack(dirs))
+  end)
+end
+
 local function do_move(node, view)
   input_path("Move to: ", node.path, function(dest)
     if not dest or dest == "" then return end
     if not dest:find("/") then dest = util.join(util.parent(node.path), dest) end
     dest = util.norm(dest)
     if dest == node.path then return end
-    if exists(dest) then
-      err("Already exists: " .. dest)
-      return
-    end
-    mkdir_p(util.parent(dest))
-    if vim.fn.rename(node.path, dest) == 0 then
-      rename_buffers(node.path, dest)
-      info("Moved to: " .. dest)
-    else
-      err("Move failed")
-    end
+    local ok, msg = M.move_path(node.path, dest)
+    if ok then info("Moved to: " .. dest) else err(msg) end
     refresh(view, util.parent(node.path), util.parent(dest))
   end)
 end
@@ -128,13 +148,13 @@ local function do_delete(node, view)
 end
 
 local function do_copy(node, view)
-  input_path("Copy to: ", node_dir(node) .. "/", function(dest)
+  input_path("Copy to: ", node.path, function(dest)
     if not dest or dest == "" then return end
+    if not dest:find("/") then dest = util.join(util.parent(node.path), dest) end
     dest = util.norm(dest)
-    mkdir_p(util.parent(dest))
-    local out = vim.fn.system({ "cp", "-r", node.path, dest })
-    if vim.v.shell_error ~= 0 then err("Copy failed: " .. out)
-    else info("Copied to: " .. dest) end
+    if dest == node.path then return end
+    local ok, msg = M.copy_path(node.path, dest)
+    if ok then info("Copied to: " .. dest) else err(msg) end
     refresh(view, util.parent(dest), dest)
   end)
 end
@@ -164,24 +184,42 @@ local function do_link_from(node, view)
   end)
 end
 
+local function clipboard() return require("filetreeasy.clipboard") end
+
+local function do_yank(node, _, reg)         clipboard().store({ node.path }, false, reg) end
+local function do_cut(node, _, reg)          clipboard().store({ node.path }, true, reg) end
+local function do_yank_content(node, _, reg) clipboard().store(clipboard().dir_content(node.path), false, reg) end
+local function do_cut_content(node, _, reg)  clipboard().store(clipboard().dir_content(node.path), true, reg) end
+
 -- ── popup menu ────────────────────────────────────────────────────────────────
 
+-- dir_only: shown for directories only.
 local MENU = {
-  { key = "a", label = "add",       fn = do_add       },
-  { key = "m", label = "move",      fn = do_move      },
-  { key = "d", label = "delete",    fn = do_delete    },
-  { key = "c", label = "copy",      fn = do_copy      },
-  { key = "t", label = "link to",   fn = do_link_to   },
-  { key = "f", label = "link from", fn = do_link_from },
+  { key = "a", label = "add",          fn = do_add          },
+  { key = "m", label = "move",         fn = do_move         },
+  { key = "d", label = "delete",       fn = do_delete       },
+  { key = "c", label = "copy",         fn = do_copy         },
+  { key = "t", label = "link to",      fn = do_link_to      },
+  { key = "f", label = "link from",    fn = do_link_from    },
+  { key = "y", label = "yank",         fn = do_yank         },
+  { key = "x", label = "cut",          fn = do_cut          },
+  { key = "Y", label = "yank content", fn = do_yank_content, dir_only = true },
+  { key = "X", label = "cut content",  fn = do_cut_content,  dir_only = true },
 }
 
 local NS = vim.api.nvim_create_namespace("filetreeasy_fs_menu")
 
+-- The yank and cut items write to the register given before the menu key
+-- ("am).
 function M.open_menu(node, view)
+  local reg   = vim.v.register
+  local items = vim.tbl_filter(function(item)
+    return not item.dir_only or node.is_dir
+  end, MENU)
   local width = vim.fn.strdisplaywidth
   local lines = { " " .. (node.name or node.path) .. " " }
   local max_w = width(lines[1])
-  for _, item in ipairs(MENU) do
+  for _, item in ipairs(items) do
     local line = "  [" .. item.key .. "] " .. item.label .. "  "
     lines[#lines + 1] = line
     max_w = math.max(max_w, width(line))
@@ -221,11 +259,11 @@ function M.open_menu(node, view)
 
   vim.api.nvim_create_autocmd("WinLeave", { buffer = buf, once = true, callback = close })
 
-  for _, item in ipairs(MENU) do
+  for _, item in ipairs(items) do
     local fn = item.fn
     vim.keymap.set("n", item.key, function()
       close()
-      fn(node, view)
+      fn(node, view, reg)
     end, { buffer = buf, nowait = true })
   end
 

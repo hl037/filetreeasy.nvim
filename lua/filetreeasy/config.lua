@@ -14,6 +14,14 @@ M.defaults = {
   collapse_alt_on_switch  = false,  -- collapse alt roots when switching to another root's buffer
   buffer_sync   = true,   -- auto-reveal current file in tree on BufEnter
   watch_delay   = 100,    -- debounce delay (ms) of directory watchers
+  -- Keys of the file clipboard, per mode ("n" normal, "x" visual): a key, a
+  -- list of keys, or false.
+  clipboard_keys = {
+    yank   = { n = "yy", x = "y" },
+    cut    = { n = "dd", x = "d" },
+    paste  = { n = "p" },
+    cancel = { n = { "<Esc>", "<C-c>" } },
+  },
   plugins  = {
     require("filetreeasy.plugins.git"),
     require("filetreeasy.plugins.pick_win"),

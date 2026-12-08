@@ -147,6 +147,9 @@ local function make_text(node, view, is_open)
 
   local label  = build_label(node, fte, view)
   local suffix = ""
+  if require("filetreeasy.clipboard").is_cut(node.path) then
+    label = "<c:cut>" .. label .. "</c>"
+  end
 
   if node.is_link then
     label  = "<c:symlink>" .. label .. "</c>"

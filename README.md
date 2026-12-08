@@ -77,6 +77,15 @@ require("filetreeasy").setup({
   watch_delay            = 100,    -- debounce delay (ms) of directory watchers
   collapse_alt_on_switch = false,  -- collapse alt roots when switching to another root
 
+  -- File clipboard keys per mode ("n" normal, "x" visual): a key, a list of
+  -- keys, or false
+  clipboard_keys = {
+    yank   = { n = "yy", x = "y" },
+    cut    = { n = "dd", x = "d" },
+    paste  = { n = "p" },
+    cancel = { n = { "<Esc>", "<C-c>" } },
+  },
+
   plugins = {
     require("filetreeasy.plugins.git"),
     require("filetreeasy.plugins.pick_win"),
@@ -105,8 +114,12 @@ require("filetreeasy").setup({
 | `<LeftRelease>` | Click |
 | `<S-CR>` | Expand/collapse recursively |
 | `m` | FS operations menu |
+| `yy` / `y` (visual) | Yank the paths of the files |
+| `dd` / `d` (visual) | Cut the files |
+| `p` | Paste the files of the register in the directory under the cursor |
+| `<Esc>` / `<C-c>` | Cancel the pending cut |
 
-All keymaps can be overridden before `setup()` via `treeasy.set_keymap("filetreeasy", {...})`.
+These keymaps can be overridden before `setup()` via `treeasy.set_keymap("filetreeasy", {...})`, except the clipboard ones, set by the `clipboard_keys` option.
 
 ## Tree structure
 
@@ -148,9 +161,26 @@ Popup menu with single-key shortcuts — no Enter needed:
 | `c` | Copy |
 | `t` | Link to (`ln -s this link_location`) |
 | `f` | Link from (`ln -s target here`) |
+| `y` | Yank the path (see [File clipboard](#file-clipboard-yy-dd-p)) |
+| `x` | Cut |
+| `Y` | Yank the paths of the directory entries (directories only) |
+| `X` | Cut the directory entries (directories only) |
 | `q` / `Esc` | Close menu |
 
-All path inputs show the full path and support file completion.
+The yank and cut items use the register given before `m` (`"am`).
+
+All path inputs show the full path and support file completion. Move and copy start from the full path of the file.
+
+## File clipboard (`yy`, `dd`, `p`)
+
+Yank (`yy`, with a count: `3yy`; `y` in visual mode) writes the absolute paths of the files to the register given before the command, like a text yank: `"ayy`, `"+y`. Cut (`dd`, `3dd`; `d` in visual mode) does the same and marks the files as pending (gray, struck through, color `cut`). `<Esc>` or `<C-c>` in the tree cancels the pending cut. A directory and files below it selected together count as the directory alone.
+
+Paste (`p`, `"ap`) reads the paths of the register and opens a popup listing the destination paths in the directory under the cursor (the directory itself, or the parent of a file), with the source at the end of each line. The popup opens in insert mode at the end of the last line. The lines can be edited (one line per source, an empty line skips its source):
+
+- `<CR>` (normal and insert mode), `:w` or `[Save]` applies them; an invalid destination (existing, inside its source, duplicated) is reported and the popup stays open,
+- `:q`, `[Cancel]` or leaving the popup discards them.
+
+The files are **moved** when the register holds exactly the paths of the pending cut (same paths, same order), and **copied** otherwise. A move ends the pending cut.
 
 ## Symlinks
 
@@ -207,8 +237,7 @@ Each plugin exposes `init(view)` and optionally `teardown(view)`, called when th
 function MyPlugin.init(view)
   local fte = view._filetreeasy
 
-  -- Default highlight groups (only set if user hasn't pre-configured them).
-  -- Register via treeasy.set_colors("filetreeasy", {...}) if treeasy.get_colors() == nil.
+  -- Default colors: declared in MyPlugin.default_colors (see below).
 
   -- Private state.
   fte.my_plugin = { ... }
@@ -237,4 +266,4 @@ MyPlugin.default_colors = {
 }
 ```
 
-`default_colors` is merged at class setup time (before first open), only if `treeasy.get_colors("filetreeasy") == nil`.
+`default_colors` is merged at class setup time (before first open): the core and plugin default colors fill the names missing from the colors set with `treeasy.set_colors("filetreeasy", {...})`, which are kept.
