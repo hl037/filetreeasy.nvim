@@ -14,6 +14,10 @@ M.defaults = {
   collapse_alt_on_switch  = false,  -- collapse alt roots when switching to another root's buffer
   buffer_sync   = true,   -- auto-reveal current file in tree on BufEnter
   watch_delay   = 100,    -- debounce delay (ms) of directory watchers
+  -- Paths written by yank and link targets: "absolute", or "relative" (yank:
+  -- to the cwd, link: to the directory of the link). Toggled by the [abs] /
+  -- [rel] button of the tree header.
+  path_mode     = "absolute",
   -- Keys of the file clipboard, per mode ("n" normal, "x" visual): a key, a
   -- list of keys, or false.
   clipboard_keys = {

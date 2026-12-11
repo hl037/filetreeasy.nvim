@@ -17,6 +17,7 @@ local CORE_COLORS = {
   ft_header      = { fg = "#565f89", bold = true },
   ft_root_path   = { fg = "#7aa2f7", bold = true },
   ft_root_delete = { fg = "#f7768e", bold = true },
+  ft_path_mode   = { fg = "#7dcfff" },
   cut            = { fg = "#565f89", strikethrough = true },
 }
 
@@ -136,13 +137,37 @@ function M.normalize_entries(list, deletable_set)
   return out
 end
 
--- First child of the tree root.
+local function header_text()
+  local mode = require("filetreeasy.clipboard").path_mode() == "relative" and "[rel]" or "[abs]"
+  return { "<c:ft_header>FileTreeasy.nvim</c> <a:path_mode><c:ft_path_mode>" .. mode .. "</c></a>" }
+end
+
+local function toggle_path_mode() require("filetreeasy.clipboard").toggle_path_mode() end
+
+-- First child of the tree root. Its [abs] / [rel] button (click, or <CR> on
+-- the line) toggles the path mode.
 local function make_plugin_header(parent)
   local n = node_m.new({ parent = parent, index = 1 })
   n.key            = "header"
-  n.open_text      = function() return { "<c:ft_header>FileTreeasy.nvim</c>" } end
-  n.collapsed_text = n.open_text
+  n.open_text      = header_text
+  n.collapsed_text = header_text
+  n.handler["open"]     = toggle_path_mode
+  n.handler["collapse"] = toggle_path_mode
+  n.handler["click"]    = function(_, _, ctx)
+    for _, area in ipairs(ctx.areas or {}) do
+      if area == "path_mode" then toggle_path_mode(); return end
+    end
+  end
   return n
+end
+
+-- Re-render the header of every view.
+function M.update_headers()
+  require("filetreeasy.views").each(function(view)
+    local root   = view._filetreeasy.tree and view._filetreeasy.tree.root
+    local header = root and root.children and root.children[1]
+    if header and header.key == "header" then tree_m.update_node(header) end
+  end)
 end
 
 -- ── public API ────────────────────────────────────────────────────────────────

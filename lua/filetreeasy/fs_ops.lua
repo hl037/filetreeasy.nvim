@@ -57,11 +57,7 @@ local function rename_buffers(src, dest)
   bufinfo.invalidate()
 end
 
--- ── path input (full path editable in cmdline) ───────────────────────────────
-
-local function input_path(prompt, default, cb)
-  vim.ui.input({ prompt = prompt, default = default or "", completion = "file" }, cb)
-end
+-- ── operations ───────────────────────────────────────────────────────────────
 
 local function confirm(prompt, cb)
   vim.ui.input({ prompt = prompt .. " [y/N]: " }, function(a)
@@ -69,50 +65,89 @@ local function confirm(prompt, cb)
   end)
 end
 
--- ── operations ───────────────────────────────────────────────────────────────
+-- Delete dest before it is overwritten. Buffers below dest that are hidden
+-- and unmodified are wiped; a modified buffer below dest prevents the
+-- deletion. Returns true, or false and a message.
+local function clear_dest(dest)
+  local wipe = {}
+  for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+    local name = vim.api.nvim_buf_get_name(buf)
+    if name ~= "" and util.is_under(name, dest) then
+      if vim.bo[buf].modified then return false, "Unsaved changes in " .. name end
+      if vim.fn.bufwinid(buf) == -1 then wipe[#wipe + 1] = buf end
+    end
+  end
+  for _, buf in ipairs(wipe) do pcall(vim.api.nvim_buf_delete, buf, { force = true }) end
+  if vim.fn.delete(dest, "rf") ~= 0 then return false, "Cannot delete: " .. dest end
+  bufinfo.invalidate()
+  return true
+end
 
-local function do_add(node, view)
-  local base = node_dir(node)
-  input_path("Add (/ = dir): ", base .. "/", function(full)
-    if not full or full == "" or full == base .. "/" then return end
-    local is_dir = full:sub(-1) == "/"
-    full = util.norm(full)
-    if exists(full) then
-      err("Already exists: " .. full)
-      return
-    end
-    if is_dir then
-      mkdir_p(full)
-      info("Created dir: " .. full)
-    else
-      mkdir_p(util.parent(full))
-      if vim.fn.writefile({}, full) ~= 0 then
-        err("Cannot create: " .. full)
-      end
-    end
-    refresh(view, base, util.parent(full))
-  end)
+-- Check dest before src is moved or copied to it, and delete it when
+-- overwrite is true. Returns true, or false and a message.
+local function prepare_dest(src, dest, overwrite)
+  if util.is_under(dest, src) then return false, "Destination inside the source: " .. dest end
+  if exists(dest) then
+    if not overwrite then return false, "Already exists: " .. dest end
+    if util.is_under(src, dest) then return false, "Source inside the destination: " .. src end
+    local ok, msg = clear_dest(dest)
+    if not ok then return false, msg end
+  end
+  mkdir_p(util.parent(dest))
+  return true
 end
 
 -- Move src to dest (absolute paths), creating the parent directories of dest
--- and renaming the buffers below src. Returns true, or false and a message.
-function M.move_path(src, dest)
-  if exists(dest) then return false, "Already exists: " .. dest end
-  if util.is_under(dest, src) then return false, "Cannot move into itself: " .. dest end
-  mkdir_p(util.parent(dest))
+-- and renaming the buffers below src. An existing dest is replaced when
+-- overwrite is true. Returns true, or false and a message.
+function M.move_path(src, dest, overwrite)
+  local ok, msg = prepare_dest(src, dest, overwrite)
+  if not ok then return false, msg end
   if vim.fn.rename(src, dest) ~= 0 then return false, "Move failed: " .. src end
   rename_buffers(src, dest)
   return true
 end
 
 -- Copy src to dest (absolute paths, directories recursively), creating the
--- parent directories of dest. Returns true, or false and a message.
-function M.copy_path(src, dest)
-  if exists(dest) then return false, "Already exists: " .. dest end
-  if util.is_under(dest, src) then return false, "Cannot copy into itself: " .. dest end
-  mkdir_p(util.parent(dest))
+-- parent directories of dest. An existing dest is replaced when overwrite is
+-- true. Returns true, or false and a message.
+function M.copy_path(src, dest, overwrite)
+  local ok, msg = prepare_dest(src, dest, overwrite)
+  if not ok then return false, msg end
   local out = vim.fn.system({ "cp", "-r", "--", src, dest })
   if vim.v.shell_error ~= 0 then return false, "Copy failed: " .. out end
+  return true
+end
+
+-- Create a symbolic link at link pointing to target (absolute paths), creating
+-- the parent directories of link. The link holds target relative to its
+-- directory when relative is true. An existing link path is replaced when
+-- overwrite is true. Returns true, or false and a message.
+function M.link_path(target, link, overwrite, relative)
+  if link == target then return false, "Same link and target: " .. link end
+  if exists(link) then
+    if not overwrite then return false, "Already exists: " .. link end
+    if util.is_under(target, link) then return false, "Link contains the target: " .. target end
+    local ok, msg = clear_dest(link)
+    if not ok then return false, msg end
+  end
+  mkdir_p(util.parent(link))
+  local value = relative and util.relpath(target, util.parent(link)) or target
+  local out = vim.fn.system({ "ln", "-s", "--", value, link })
+  if vim.v.shell_error ~= 0 then return false, "Link failed: " .. out end
+  return true
+end
+
+-- Create the empty file or the directory (is_dir) path, with its parent
+-- directories. Returns true, or false and a message.
+function M.create_path(path, is_dir)
+  if exists(path) then return false, "Already exists: " .. path end
+  if is_dir then
+    mkdir_p(path)
+  else
+    mkdir_p(util.parent(path))
+    if vim.fn.writefile({}, path) ~= 0 then return false, "Cannot create: " .. path end
+  end
   return true
 end
 
@@ -123,16 +158,15 @@ function M.refresh_all(dirs)
   end)
 end
 
-local function do_move(node, view)
-  input_path("Move to: ", node.path, function(dest)
-    if not dest or dest == "" then return end
-    if not dest:find("/") then dest = util.join(util.parent(node.path), dest) end
-    dest = util.norm(dest)
-    if dest == node.path then return end
-    local ok, msg = M.move_path(node.path, dest)
-    if ok then info("Moved to: " .. dest) else err(msg) end
-    refresh(view, util.parent(node.path), util.parent(dest))
-  end)
+local function clipboard() return require("filetreeasy.clipboard") end
+local function popup()     return require("filetreeasy.path_popup") end
+
+local function do_add(node)
+  popup().add(node_dir(node))
+end
+
+local function do_move(node)
+  popup().transfer({ node.path }, { node.path }, "move")
 end
 
 local function do_delete(node, view)
@@ -147,44 +181,18 @@ local function do_delete(node, view)
   end)
 end
 
-local function do_copy(node, view)
-  input_path("Copy to: ", node.path, function(dest)
-    if not dest or dest == "" then return end
-    if not dest:find("/") then dest = util.join(util.parent(node.path), dest) end
-    dest = util.norm(dest)
-    if dest == node.path then return end
-    local ok, msg = M.copy_path(node.path, dest)
-    if ok then info("Copied to: " .. dest) else err(msg) end
-    refresh(view, util.parent(dest), dest)
-  end)
+local function do_copy(node)
+  popup().transfer({ node.path }, { node.path }, "copy")
 end
 
-local function do_link_to(node, view)
-  input_path("Link at: ", node_dir(node) .. "/", function(dest)
-    if not dest or dest == "" then return end
-    dest = util.norm(dest)
-    mkdir_p(util.parent(dest))
-    local out = vim.fn.system({ "ln", "-s", node.path, dest })
-    if vim.v.shell_error ~= 0 then err("Link failed: " .. out)
-    else info("Link: " .. dest .. " → " .. node.path) end
-    refresh(view, util.parent(dest), dest)
-  end)
+local function do_link_to(node)
+  local link = util.join(node_dir(node), vim.fn.fnamemodify(node.path, ":t"))
+  popup().transfer({ node.path }, { link }, "link")
 end
 
-local function do_link_from(node, view)
-  local base = node_dir(node)
-  input_path("Link target: ", nil, function(target)
-    if not target or target == "" then return end
-    target = util.norm(target)
-    local link = util.join(base, vim.fn.fnamemodify(target, ":t"))
-    local out = vim.fn.system({ "ln", "-s", target, link })
-    if vim.v.shell_error ~= 0 then err("Link failed: " .. out)
-    else info("Link: " .. link .. " → " .. target) end
-    refresh(view, base)
-  end)
+local function do_link_from(node)
+  popup().link_from(node_dir(node))
 end
-
-local function clipboard() return require("filetreeasy.clipboard") end
 
 local function do_yank(node, _, reg)         clipboard().store({ node.path }, false, reg) end
 local function do_cut(node, _, reg)          clipboard().store({ node.path }, true, reg) end

@@ -75,6 +75,7 @@ require("filetreeasy").setup({
   buffer_sync            = true,   -- auto-reveal current file in tree on BufEnter
   auto_close_empty_roots = false,  -- remove alt roots when all their buffers close
   watch_delay            = 100,    -- debounce delay (ms) of directory watchers
+  path_mode              = "absolute",  -- or "relative": yanked paths and link targets
   collapse_alt_on_switch = false,  -- collapse alt roots when switching to another root
 
   -- File clipboard keys per mode ("n" normal, "x" visual): a key, a list of
@@ -124,7 +125,7 @@ These keymaps can be overridden before `setup()` via `treeasy.set_keymap("filetr
 ## Tree structure
 
 ```
-FileTreeasy.nvim          ← plugin header
+FileTreeasy.nvim [abs]    ← plugin header, [abs] / [rel] = path mode
 /path/to/project          ← main root (non-deletable)
   src/
     main.lua
@@ -169,18 +170,35 @@ Popup menu with single-key shortcuts — no Enter needed:
 
 The yank and cut items use the register given before `m` (`"am`).
 
-All path inputs show the full path and support file completion. Move and copy start from the full path of the file.
+All items but delete open a [path popup](#path-popup):
+
+- add: one path per line, a trailing `/` creates a directory; starts with the directory of the node,
+- move, copy, link to: the destination (the link for link to), starting from the full path of the file,
+- link from: one target per line, each link is created in the directory of the node under the name of its target.
 
 ## File clipboard (`yy`, `dd`, `p`)
 
 Yank (`yy`, with a count: `3yy`; `y` in visual mode) writes the absolute paths of the files to the register given before the command, like a text yank: `"ayy`, `"+y`. Cut (`dd`, `3dd`; `d` in visual mode) does the same and marks the files as pending (gray, struck through, color `cut`). `<Esc>` or `<C-c>` in the tree cancels the pending cut. A directory and files below it selected together count as the directory alone.
 
-Paste (`p`, `"ap`) reads the paths of the register and opens a popup listing the destination paths in the directory under the cursor (the directory itself, or the parent of a file), with the source at the end of each line. The popup opens in insert mode at the end of the last line. The lines can be edited (one line per source, an empty line skips its source):
+Paste (`p`, `"ap`) reads the paths of the register and opens a [path popup](#path-popup) listing the destination paths in the directory under the cursor (the directory itself, or the parent of a file), one line per source (an empty line skips its source). The files are **moved** when the register holds exactly the paths of the pending cut (same paths, same order), and **copied** otherwise. A move of pending paths ends the pending cut.
 
-- `<CR>` (normal and insert mode), `:w` or `[Save]` applies them; an invalid destination (existing, inside its source, duplicated) is reported and the popup stays open,
+## Path mode (`[abs]` / `[rel]`)
+
+The button of the tree header (click, or `<CR>` on the header line) toggles the path mode, initially the `path_mode` option:
+
+- `[abs]`: yank writes absolute paths, links hold absolute targets,
+- `[rel]`: yank writes paths relative to the cwd (paths outside it stay absolute), links hold targets relative to their directory; the link popups show `(relative)` in their title.
+
+Paste accepts both: relative paths of the register are taken from the cwd.
+
+## Path popup
+
+Paste and the fs menu items edit their paths in a popup, one path per line. It opens in insert mode at the end of the last line and grows with its lines (`o` adds one). Relative paths are taken from the directory of the source, or from the directory of the node for add and link from. The status of each line is shown after it and updated while editing: the source, `⚠ overwrites` for an existing destination, `⚠ missing target` for a link, `✗ <reason>` for an invalid line (existing path for add, destination equal to its source, inside or containing it, duplicated, overlapping another source, missing line).
+
+- `<CR>` (normal and insert mode), `:w` or `[Save]` applies the lines; with an invalid line the popup stays open,
 - `:q`, `[Cancel]` or leaving the popup discards them.
 
-The files are **moved** when the register holds exactly the paths of the pending cut (same paths, same order), and **copied** otherwise. A move ends the pending cut.
+An existing destination is deleted first, then replaced (a directory is replaced, not merged); a modified buffer below it prevents this.
 
 ## Symlinks
 

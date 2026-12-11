@@ -23,6 +23,19 @@ function M.is_under(path, root)
   return path == root or path:sub(1, #root + 1) == root .. "/"
 end
 
+-- Path of path relative to the directory base (both absolute and
+-- normalized).
+function M.relpath(path, base)
+  local p = vim.split(path, "/", { trimempty = true })
+  local b = vim.split(base, "/", { trimempty = true })
+  local i = 1
+  while i <= #p and i <= #b and p[i] == b[i] do i = i + 1 end
+  local parts = {}
+  for _ = i, #b do parts[#parts + 1] = ".." end
+  for j = i, #p do parts[#parts + 1] = p[j] end
+  return #parts == 0 and "." or table.concat(parts, "/")
+end
+
 -- True for buffer names such as "fugitive://..." or "oil://...".
 function M.is_url(name)
   return name:match("^%a[%w+.-]*://") ~= nil
