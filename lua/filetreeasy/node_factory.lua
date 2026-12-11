@@ -320,7 +320,7 @@ local function h_dir_enter(node, view, ctx)
 end
 
 local function h_dir_click(node, view, ctx)
-  run_plugin_handlers("click", node, view, ctx)
+  if run_plugin_handlers("click", node, view, ctx) then return end
   view:_handle_event("toggle_collapse", node, ctx)
 end
 
@@ -386,7 +386,7 @@ local function h_alt_click(node, view, ctx)
       return true
     end
   end
-  run_plugin_handlers("click", node, view, ctx)
+  if run_plugin_handlers("click", node, view, ctx) then return end
   view:_handle_event("toggle_collapse", node, ctx)
 end
 

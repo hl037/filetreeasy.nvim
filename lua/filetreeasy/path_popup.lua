@@ -133,6 +133,7 @@ function _G.FiletreeasyPathPopupCancel(buf)
   close(buf)
 end
 
+-- Open a popup for mode (see the top of this file). Returns its buffer.
 local function open(mode)
   local buf = vim.api.nvim_create_buf(false, true)
   vim.bo[buf].buftype   = "acwrite"
@@ -205,6 +206,8 @@ local function open(mode)
   })
   return buf
 end
+
+M.open = open
 
 -- ── modes ─────────────────────────────────────────────────────────────────────
 

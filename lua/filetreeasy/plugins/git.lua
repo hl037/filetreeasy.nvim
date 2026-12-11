@@ -5,6 +5,8 @@
 -- entry and apply to everything below them. A status refresh is requested on
 -- BufWritePost, FocusGained, ShellCmdPost, TermLeave, filesystem changes in
 -- the tree and changes inside the repository's git directory (index, HEAD...).
+-- The status icon is the area "git_status" of the label; node._git_status holds
+-- the status of the node (false without status).
 
 local util = require("filetreeasy.util")
 local uv   = vim.uv or vim.loop
@@ -216,7 +218,7 @@ function M.init(view)
       node._git_status = status
     end
     if not status then return label end
-    local icon_tag = "<c:git_" .. status .. ">" .. (ICONS[status] or "·") .. "</c> "
+    local icon_tag = "<a:git_status><c:git_" .. status .. ">" .. (ICONS[status] or "·") .. "</c></a> "
     if status == "conflict" then
       label = "<c:git_conflict_name>" .. label .. "</c>"
     end

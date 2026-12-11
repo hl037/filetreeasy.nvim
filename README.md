@@ -2,6 +2,8 @@
 
 File tree plugin built on [treeasy.nvim](https://github.com/hl037/treeasy.nvim).
 
+Reference: `:help filetreeasy`.
+
 ## Requirements
 
 - Neovim 0.10+
@@ -222,6 +224,10 @@ Enabled by default. Runs `git status --porcelain` asynchronously — no dependen
 | ignored | ◌ | gray |
 | conflict | ═ | red + underline on filename |
 
+The icon is the clickable area `git_status` of the label (`ctx.areas` of a
+`click` plugin handler), and `node._git_status` holds the status of a node
+(`false` without status), for plugins acting on it.
+
 ## Roots API
 
 ```lua
@@ -263,7 +269,8 @@ function MyPlugin.init(view)
   -- Label pipeline (left to right, each fn(node, label, view) -> label).
   table.insert(fte.label_fns, function(node, label, view) ... end)
 
-  -- Treeasy event handlers (return true to stop propagation).
+  -- Treeasy event handlers (return true to stop propagation; a click on a
+  -- directory handled by a plugin does not toggle it).
   local ph = fte.plugin_handlers
   if not ph.click then ph.click = {} end
   table.insert(ph.click, function(node, view, ctx) ... end)
@@ -283,5 +290,11 @@ MyPlugin.default_colors = {
   my_color = { fg = "#..." },
 }
 ```
+
+`require("filetreeasy.path_popup").open(mode)` opens the path popup of the
+file operations for another operation: `mode = { title, lines, check, run }`,
+where `check(lines)` returns one row `{ note, warn, error, op }` per line and
+`run(ops)` applies the `op` of the rows and returns a summary message (see the
+top of `path_popup.lua`).
 
 `default_colors` is merged at class setup time (before first open): the core and plugin default colors fill the names missing from the colors set with `treeasy.set_colors("filetreeasy", {...})`, which are kept.

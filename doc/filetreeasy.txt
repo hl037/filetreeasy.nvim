@@ -1,0 +1,270 @@
+*filetreeasy.txt*   File tree built on treeasy.nvim
+
+==============================================================================
+CONTENTS                                               *filetreeasy-contents*
+
+  1. Introduction ............................ |filetreeasy-intro|
+  2. Setup ................................... |filetreeasy-setup|
+  3. Commands ................................ |filetreeasy-commands|
+  4. Keys .................................... |filetreeasy-keys|
+  5. Tree and roots .......................... |filetreeasy-roots|
+  6. File operations ......................... |filetreeasy-fs|
+  7. File clipboard .......................... |filetreeasy-clipboard|
+  8. Path popup .............................. |filetreeasy-path-popup|
+  9. Plugins ................................. |filetreeasy-plugins|
+ 10. Lua API ................................. |filetreeasy-api|
+
+==============================================================================
+1. INTRODUCTION                                           *filetreeasy-intro*
+
+File tree built on treeasy.nvim (https://github.com/hl037/treeasy.nvim):
+several roots, directories watched while displayed, file operations through
+an editable path popup, a file clipboard, git statuses and plugins.
+
+Requires Neovim 0.10+ and treeasy.nvim (with `tree.reconcile`);
+nvim-web-devicons is optional.
+
+==============================================================================
+2. SETUP                                                  *filetreeasy-setup*
+
+`setup()` must be called: it registers the commands and the autocommands.
+Every option is optional; the values below are the defaults. >lua
+  require("filetreeasy").setup({
+    width    = 12,
+    side     = "left",          -- "left" or "right"
+    devicons = false,           -- icons of nvim-web-devicons
+    icons    = {
+      dir_open   = "▾ ",
+      dir_closed = "▸ ",
+      file       = "",
+      modified   = "●",
+    },
+    buffer_sync            = true,   -- reveal the current file on BufEnter
+    auto_close_empty_roots = false,  -- remove alt roots when all their
+                                     -- buffers are closed
+    collapse_alt_on_switch = false,  -- collapse alt roots when switching to
+                                     -- a buffer of another root
+    watch_delay            = 100,    -- debounce delay (ms) of the watchers
+    path_mode              = "absolute",  -- or "relative", see
+                                          -- |filetreeasy-path-mode|
+    -- File clipboard keys per mode ("n" normal, "x" visual): a key, a list
+    -- of keys, or false.
+    clipboard_keys = {
+      yank   = { n = "yy", x = "y" },
+      cut    = { n = "dd", x = "d" },
+      paste  = { n = "p" },
+      cancel = { n = { "<Esc>", "<C-c>" } },
+    },
+    plugins = {
+      require("filetreeasy.plugins.git"),
+      require("filetreeasy.plugins.pick_win"),
+    },
+  })
+<
+==============================================================================
+3. COMMANDS                                            *filetreeasy-commands*
+
+:FileTreeOpen                                                *:FileTreeOpen*
+  Open the tree (focus it when already open).
+:FileTreeClose                                              *:FileTreeClose*
+  Close the tree.
+:FileTreeToggle                                            *:FileTreeToggle*
+  Open or close the tree.
+:FileTreeFocus                                              *:FileTreeFocus*
+  Focus the tree window, opening it when needed.
+:FileTreeReveal                                            *:FileTreeReveal*
+  Reveal the current file in the tree.
+:FileTreeSetRoot [path]                                   *:FileTreeSetRoot*
+  Replace every root with a single main root (default: cwd).
+:FileTreeRootAdd [path]                                   *:FileTreeRootAdd*
+  Add a root (default: cwd).
+:FileTreeRootRemove [path]                             *:FileTreeRootRemove*
+  Remove a root (default: cwd).
+
+==============================================================================
+4. KEYS                                                    *filetreeasy-keys*
+
+  <CR>              open / collapse a directory, open a file
+  <LeftRelease>     click (buttons, directories, files)
+  <S-CR>            open / collapse recursively
+  m                 file operations menu, see |filetreeasy-fs|
+  yy, y (visual)    yank the paths of the files
+  dd, d (visual)    cut the files
+  p                 paste the files of the register
+  <Esc>, <C-c>      cancel the pending cut
+
+The keys are treeasy events of the class "filetreeasy": set them with
+`require("treeasy").set_keymap("filetreeasy", {...})` before `setup()`. The
+clipboard keys come from the `clipboard_keys` option.
+
+==============================================================================
+5. TREE AND ROOTS                                         *filetreeasy-roots*
+>
+  FileTreeasy.nvim [abs]    ← header, [abs] / [rel] = path mode
+  /path/to/project          ← main root
+    src/
+      main.lua
+  /other/path               ← alt root
+    [X] /other/path         ← closes the root and its buffers
+    file.lua
+<
+The root registry is global and survives closing the tree; when it is
+empty, opening the tree adds the cwd as main root. Revealing a file outside
+every root adds its directory as an alt root (collapsible, closed by [X]).
+A pinned alt root is never collapsed nor closed automatically.
+
+Displayed directories are watched: changes on disk show up after
+`watch_delay` ms. Reloading a directory keeps the open state of its
+subdirectories. A collapsed directory is not watched and is reloaded when
+opened again.
+
+Symbolic links are shown in italic with their target (`name -> target`);
+directory links are followed.
+
+                                                      *filetreeasy-path-mode*
+The [abs] / [rel] button of the header (click, or <CR> on the header line)
+toggles the path mode, initially the `path_mode` option:
+  [abs]  yank writes absolute paths, links hold absolute targets;
+  [rel]  yank writes paths relative to the cwd (paths outside it stay
+         absolute), links hold targets relative to their directory.
+Paste accepts both: relative paths of the register are taken from the cwd.
+
+==============================================================================
+6. FILE OPERATIONS                                           *filetreeasy-fs*
+
+`m` opens a menu with single-key items:
+  a        add files or directories (trailing `/` = directory)
+  m        move / rename
+  d        delete (with confirmation)
+  c        copy
+  t        link to (`ln -s this link_location`)
+  f        link from (`ln -s target here`)
+  y        yank the path, see |filetreeasy-clipboard|
+  x        cut
+  Y        yank the paths of the directory entries (directories only)
+  X        cut the directory entries (directories only)
+  q, Esc   close the menu
+The yank and cut items use the register given before `m` (`"am`).
+
+Every item but delete opens a |filetreeasy-path-popup|:
+- add: one path per line, starting with the directory of the node;
+- move, copy, link to: the destination (the link for link to), starting
+  from the full path of the file;
+- link from: one target per line, each link being created in the directory
+  of the node under the name of its target.
+
+==============================================================================
+7. FILE CLIPBOARD                                     *filetreeasy-clipboard*
+
+Yank (`yy`, `3yy`, `y` in visual mode) writes the absolute paths of the
+files to the register given before the command (`"ayy`, `"+y`). Cut (`dd`,
+`3dd`, `d` in visual mode) does the same and marks the files as pending
+(color `cut`). <Esc> or <C-c> in the tree cancels the pending cut. A
+directory and files below it selected together count as the directory.
+
+Paste (`p`, `"ap`) reads the paths of the register and opens a path popup
+listing the destinations in the directory under the cursor (the directory,
+or the parent of a file), one line per source; an empty line skips its
+source. The files are moved when the register holds exactly the paths of the
+pending cut (same paths, same order), copied otherwise. Moving the pending
+paths ends the pending cut.
+
+==============================================================================
+8. PATH POPUP                                        *filetreeasy-path-popup*
+
+Popup editing one path per line. It opens in insert mode at the end of the
+last line and grows with its lines. Relative paths are taken from the
+directory of the source, or of the node for add and link from. The status
+of each line is shown after it and updated while editing: the source,
+`⚠ overwrites`, `⚠ missing target`, `✗ <reason>` for an invalid line.
+- <CR> (normal and insert mode), `:w` or [Save] applies the lines; with an
+  invalid line the popup stays open;
+- `:q`, [Cancel] or leaving the popup discards them.
+An existing destination is deleted first, then replaced (a directory is
+replaced, not merged); a modified buffer below it prevents this.
+
+                                                    *filetreeasy.path_popup*
+`require("filetreeasy.path_popup").open(mode)` opens the popup for another
+operation. {mode} is a table:
+  title          popup title
+  lines          initial lines
+  check(lines)   one row per line: `{ note, warn, error, op }`; `op` is nil
+                 for a line without operation
+  run(ops)       applies the `op` of the rows, returns a summary message
+Returns the buffer of the popup.
+
+==============================================================================
+9. PLUGINS                                              *filetreeasy-plugins*
+
+Git (`filetreeasy.plugins.git`) ~                           *filetreeasy-git*
+Statuses of `git status --porcelain`, run asynchronously; untracked and
+ignored directories are reported as a whole. They are refreshed on
+|BufWritePost|, |FocusGained|, |ShellCmdPost|, |TermLeave|, file changes in
+the tree and changes in the git directory of the repository.
+  staged ●   modified ✚   deleted ✖   renamed ➜   untracked ?
+  ignored ◌   conflict ═ (file name in red, underlined)
+The icon is the clickable area `git_status` of the label (`ctx.areas` of a
+click plugin handler), and `node._git_status` holds the status of a node
+(false without status), for plugins acting on it.
+
+Pick window (`filetreeasy.plugins.pick_win`) ~         *filetreeasy-pick-win*
+Each file has a [♠] button: a click arms it ([[♠]]), then a click in an edit
+window opens the file there. A click on the button again or on another node
+cancels.
+
+Writing a plugin ~                               *filetreeasy-plugin-system*
+A plugin is a module listed in the `plugins` option, with `init(view)`,
+optionally `teardown(view)` (called when the tree buffer is wiped out; it
+releases what `init` created) and `default_colors`: >lua
+  function MyPlugin.init(view)
+    local fte = view._filetreeasy
+    fte.my_plugin = { ... }                       -- private state
+    -- Label pipeline, left to right: fn(node, label, view) -> label.
+    table.insert(fte.label_fns, function(node, label, v) return label end)
+    -- Event handlers; returning true stops the propagation (a click on a
+    -- directory handled by a plugin does not toggle it).
+    local ph = fte.plugin_handlers
+    ph.click = ph.click or {}
+    table.insert(ph.click, function(node, v, ctx) end)
+    table.insert(fte.hooks.fs_change, function(dir_path) end)
+    table.insert(fte.hooks.root_change, function() end)
+    -- Loaded nodes by path: fte.nodes[path] = { [node] = true, ... }
+  end
+  MyPlugin.default_colors = { my_color = { fg = "#..." } }
+<
+The default colors of the core and of the plugins fill the names missing
+from the colors set with `treeasy.set_colors("filetreeasy", {...})`, which
+are kept. Watches registered on `fte.watcher` are released by the core.
+
+==============================================================================
+10. LUA API                                                 *filetreeasy-api*
+>lua
+  local ft = require("filetreeasy")
+  ft.open() ft.close() ft.toggle() ft.focus() ft.reveal(path?)
+  ft.set_root(path)                     -- replace every root
+  ft.main_root()                        -- first main root, or nil
+  ft.roots().add(path)                  -- main root
+  ft.roots().add(path, { alt = true, pinned = true })
+  ft.roots().remove(path)
+  ft.roots().get()                      -- root paths
+  ft.roots().entries()                  -- { path, alt } entries
+  ft.reload()                           -- update the trees to the registry
+  ft.replace_root(old, new, { keep_state = true })
+      -- roots equal to or below old move below new (same kind and
+      -- position); open directories and cursor follow
+  ft.on("dir_open", function(node, view) end)  -- returns an unsubscribe
+  ft.on("dir_collapse", function(node, view) end)
+  ft.each_view(function(view) end)
+  ft.find_nodes(view, path)             -- loaded nodes with that path
+<
+`reload()` keeps the sections whose root is unchanged (open state, loaded
+content). To follow a project switch: >lua
+  vim.api.nvim_create_autocmd("User", {
+    pattern  = "ProjectChanged",
+    callback = function()
+      require("filetreeasy").set_root(vim.fn.getcwd())
+      vim.cmd("FileTreeOpen")
+    end,
+  })
+<
+ vim:tw=78:ts=8:ft=help:norl:
